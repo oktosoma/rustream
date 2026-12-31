@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RUstream — Are you streaming?</title>
+<meta name="description" content="RUstream is a tiny floating radio player widget for Windows and macOS. Bring your own stations. No account, no tracking.">
+<style>
+  :root { --accent: #f5b942; --bg: #0a0c10; --card: #14171d; --text: #f5f8fc; --muted: #8b94a0; }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    background: radial-gradient(1100px 600px at 50% -10%, #1b2030 0%, var(--bg) 60%);
+    color: var(--text); font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Inter, sans-serif;
+    min-height: 100vh; padding: 56px 20px 40px;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; text-align: center; }
+  .logo { font-size: clamp(52px, 10vw, 88px); font-weight: 800; letter-spacing: -.02em; }
+  .logo .ru { color: var(--accent); transition: color .4s; }
+  .tag { font-size: clamp(20px, 4vw, 28px); color: var(--muted); margin-top: 6px; font-weight: 600; }
+  .sub { color: var(--muted); max-width: 620px; margin: 18px auto 0; line-height: 1.6; font-size: 16px; }
+  .sub b { color: var(--text); }
+
+  /* demo widget */
+  .stage { margin: 44px auto 8px; display: flex; justify-content: center; }
+  .widget {
+    width: min(480px, 100%); background: linear-gradient(180deg, #1b1e26, #0c0e12);
+    border: 1px solid rgba(255,255,255,.12); border-radius: 16px; padding: 12px;
+    box-shadow: 0 24px 60px rgba(0,0,0,.6); text-align: left; position: relative;
+  }
+  .widget::before {
+    content: ""; position: absolute; top: 0; left: 22px; right: 22px; height: 1.5px;
+    background: var(--accent); opacity: .45; transition: background .4s;
+  }
+  .row { display: flex; align-items: center; gap: 14px; }
+  .vinyl {
+    width: 52px; height: 52px; border-radius: 12px; background: #17191f; flex: none;
+    display: grid; place-items: center; border: 1px solid rgba(255,255,255,.1);
+  }
+  .vinyl i {
+    width: 34px; height: 34px; border-radius: 50%; display: block;
+    border: 2px solid var(--accent); box-shadow: inset 0 0 0 5px #17191f, inset 0 0 0 7px var(--accent);
+    transition: border-color .4s, box-shadow .4s;
+  }
+  .playing .vinyl i { animation: spin 3.2s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .meta { flex: 1; min-width: 0; }
+  .station {
+    background: none; border: 0; color: var(--accent); font: 800 13px inherit;
+    letter-spacing: .04em; cursor: pointer; padding: 0; display: flex; align-items: center; gap: 8px;
+    transition: color .4s;
+  }
+  .live { background: rgba(244,63,94,.2); color: #fb7185; border-radius: 999px;
+          font-size: 10px; padding: 2px 8px 2px 6px; display: inline-flex; gap: 5px; align-items: center; }
+  .live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #f43f5e; }
+  .eq { display: inline-flex; gap: 2.5px; align-items: flex-end; height: 12px; }
+  .eq span { width: 3.5px; background: var(--accent); border-radius: 2px; height: 4px; transition: background .4s; }
+  .playing .eq span { animation: eq .7s ease-in-out infinite alternate; }
+  .eq span:nth-child(2) { animation-delay: .15s; } .eq span:nth-child(3) { animation-delay: .3s; }
+  .eq span:nth-child(4) { animation-delay: .45s; } .eq span:nth-child(5) { animation-delay: .6s; }
+  @keyframes eq { from { height: 3px; } to { height: 12px; } }
+  .title { font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px; }
+  .artist { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .controls { display: flex; align-items: center; gap: 6px; }
+  .btn { background: none; border: 0; color: #fff; cursor: pointer; width: 34px; height: 34px;
+         display: grid; place-items: center; border-radius: 50%; }
+  .btn:hover { background: rgba(255,255,255,.08); }
+  .btn svg { width: 18px; height: 18px; fill: currentColor; }
+  .play { width: 46px; height: 46px; background: var(--accent); color: #14100a; transition: background .4s, transform .15s; }
+  .play:hover { background: var(--accent); transform: scale(1.06); }
+  .play svg { width: 22px; height: 22px; }
+  .picker { display: none; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
+  .picker.open { display: grid; }
+  .chip { border: 1px solid rgba(255,255,255,.12); background: #1c2029; color: #fff; border-radius: 999px;
+          padding: 9px 6px; cursor: pointer; font: 700 12.5px inherit;
+          display: flex; align-items: center; justify-content: center; gap: 7px; }
+  .chip .dot { width: 8px; height: 8px; border-radius: 50%; }
+  .chip.sel { color: #14100a; border-color: transparent; }
+  .chip.sel .dot { display: none; }
+  .demo-note { color: #4b525e; font-size: 12.5px; margin-top: 12px; }
+
+  .downloads { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; margin-top: 36px; }
+  .dl {
+    display: inline-flex; align-items: center; gap: 10px; text-decoration: none;
+    background: var(--accent); color: #14100a; font-weight: 800; font-size: 16px;
+    padding: 14px 26px; border-radius: 14px; transition: transform .15s, background .4s;
+  }
+  .dl:hover { transform: translateY(-2px); }
+  .dl.ghost { background: #1c2029; color: var(--text); border: 1px solid rgba(255,255,255,.14); }
+  .dl small { display: block; font-weight: 600; font-size: 11.5px; opacity: .75; text-align: left; }
+  .unsigned { color: var(--muted); font-size: 13px; margin-top: 14px; }
+
+  .features { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+              gap: 14px; margin-top: 56px; text-align: left; }
+  .feat { background: var(--card); border: 1px solid rgba(255,255,255,.08); border-radius: 16px; padding: 20px; }
+  .feat h3 { font-size: 16px; margin-bottom: 8px; }
+  .feat p { color: var(--muted); font-size: 14px; line-height: 1.55; }
+
+  .preset { margin-top: 56px; text-align: left; }
+  .preset h2 { text-align: center; font-size: 26px; margin-bottom: 10px; }
+  .preset p { color: var(--muted); text-align: center; max-width: 600px; margin: 0 auto 20px; line-height: 1.6; }
+  pre { background: #0d1015; border: 1px solid rgba(255,255,255,.1); border-radius: 14px;
+        padding: 18px; overflow-x: auto; font-size: 13.5px; line-height: 1.6; color: #c9d4e3; }
+  footer { margin-top: 64px; color: var(--muted); font-size: 13.5px; line-height: 1.8; }
+  footer a { color: var(--accent); text-decoration: none; font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="logo"><span class="ru">RU</span>stream</div>
+  <div class="tag">Are you streaming?</div>
+  <p class="sub">A tiny floating radio player for <b>Windows</b> and <b>macOS</b>.
+     Born as a <b>Rust</b> widget, grown a native Mac sibling.
+     No WebView, no account, no tracking — bring your own stations.</p>
+
+  <div class="stage">
+    <div class="widget" id="widget">
+      <div class="row">
+        <div class="vinyl"><i></i></div>
+        <div class="meta">
+          <button class="station" id="stationBtn">
+            <span id="stationName">DEMO FM</span>
+            <span class="live">LIVE</span>
+            <span class="eq"><span></span><span></span><span></span><span></span><span></span></span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#8b94a0" stroke-width="3"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div class="title" id="title">Midnight City Lights</div>
+          <div class="artist" id="artist">The Demo Band</div>
+        </div>
+        <div class="controls">
+          <button class="btn" id="prevBtn" title="Previous station"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9.5 12z"/></svg></button>
+          <button class="btn play" id="playBtn" title="Play / pause"></button>
+          <button class="btn" id="nextBtn" title="Next station"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg></button>
+        </div>
+      </div>
+      <div class="picker" id="picker"></div>
+    </div>
+  </div>
+  <div class="demo-note">This demo is just for looks — the real one plays your stations. Click the station name.</div>
+
+  <div class="downloads">
+    <a class="dl" href="https://github.com/oktosoma/rustream/releases/latest/download/Rustream.exe">
+      <span>Download for Windows<small>Single .exe · Windows 10/11</small></span>
+    </a>
+    <a class="dl ghost" href="https://github.com/oktosoma/rustream/releases/latest/download/Rustream-macOS.zip">
+      <span>Download for macOS<small>Universal · Intel + Apple Silicon</small></span>
+    </a>
+  </div>
+  <div class="unsigned">Not code-signed (small open-source project): first launch needs
+    <b>More info → Run anyway</b> on Windows, <b>right-click → Open</b> on macOS.</div>
+
+  <div class="features">
+    <div class="feat"><h3>Floating &amp; tiny</h3>
+      <p>A 480×76 dark card that floats above your work. Drag it anywhere, pin it on top, shrink it to mini mode, or hide it in the tray / menu bar.</p></div>
+    <div class="feat"><h3>Bring your own stations</h3>
+      <p>RUstream ships with zero stations built in. Add any direct MP3/AAC stream URL, or import a preset file with your whole list at once.</p></div>
+    <div class="feat"><h3>Now playing, live</h3>
+      <p>Song titles read straight from the stream — AzuraCast API, ICY metadata, or a provider declared in your preset. A small toast pops when the track changes.</p></div>
+    <div class="feat"><h3>Remembers everything</h3>
+      <p>Last station, volume, position, pin, mini mode. Start at login if you like. Tray icon and Ctrl+Alt+P on Windows; media keys on macOS.</p></div>
+    <div class="feat"><h3>Native &amp; light</h3>
+      <p>Rust + Media Foundation on Windows, Swift + AVPlayer on macOS. No WebView, no bundled browser, a few hundred kilobytes.</p></div>
+    <div class="feat"><h3>Open source</h3>
+      <p>MIT licensed. Fork it, read it, send a pull request — CI builds both platforms on every change.</p></div>
+  </div>
+
+  <div class="preset">
+    <h2>Your stations, one file</h2>
+    <p>Presets are plain JSON you own and can share. Import once, and your whole dial is there — colours, taglines and all.</p>
+<pre>{
+  "stations": [
+    {
+      "name": "My Favourite FM",
+      "url": "https://stream.example.com/listen/fm/fm",
+      "tagline": "Hits • 101.1 FM",
+      "accent": "#f5b942"
+    }
+  ]
+}</pre>
+  </div>
+
+  <footer>
+    <a href="https://github.com/oktosoma/rustream">GitHub</a> ·
+    <a href="https://github.com/oktosoma/rustream/releases">Releases</a> ·
+    <a href="https://github.com/oktosoma/rustream/blob/main/CONTRIBUTING.md">Contributing</a><br>
+    RUstream is free and open source under the MIT license.<br>
+    Are you streaming?
+  </footer>
+</div>
+
+<script>
+const DEMO = [
+  { name: "DEMO FM",    accent: "#f5b942", title: "Midnight City Lights", artist: "The Demo Band" },
+  { name: "WAVE 98",    accent: "#7fb2e5", title: "Ocean Drive",          artist: "Sample Artist" },
+  { name: "JAZZ CLUB",  accent: "#a78bfa", title: "Blue in Green (Demo)", artist: "The Placeholder Trio" },
+  { name: "ROCK BOX",   accent: "#ff5a5f", title: "Static Noise",         artist: "Example Avenue" },
+  { name: "CHILL OUT",  accent: "#2dd4bf", title: "Slow Sunday",          artist: "Mock &amp; Roll" },
+  { name: "NEWS NOW",   accent: "#ef4444", title: "Morning Headlines",    artist: "Demo Newsroom" },
+];
+let idx = 0, playing = true;
+const $ = id => document.getElementById(id);
+function render() {
+  const s = DEMO[idx];
+  document.documentElement.style.setProperty("--accent", s.accent);
+  $("stationName").textContent = s.name;
+  $("title").textContent = s.title;
+  $("artist").innerHTML = s.artist;
+  $("widget").classList.toggle("playing", playing);
+  $("playBtn").innerHTML = playing
+    ? '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>'
+    : '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+  document.querySelectorAll(".chip").forEach((chip, i) => {
+    chip.classList.toggle("sel", i === idx);
+    chip.style.background = i === idx ? DEMO[i].accent : "";
+  });
+}
+DEMO.forEach((s, i) => {
+  const chip = document.createElement("button");
+  chip.className = "chip";
+  chip.innerHTML = '<span class="dot" style="background:' + s.accent + '"></span>' + s.name;
+  chip.onclick = () => { idx = i; playing = true; $("picker").classList.remove("open"); render(); };
+  $("picker").appendChild(chip);
+});
+$("stationBtn").onclick = () => $("picker").classList.toggle("open");
+$("playBtn").onclick = () => { playing = !playing; render(); };
+$("prevBtn").onclick = () => { idx = (idx + DEMO.length - 1) % DEMO.length; playing = true; render(); };
+$("nextBtn").onclick = () => { idx = (idx + 1) % DEMO.length; playing = true; render(); };
+render();
+</script>
+</body>
+</html>
