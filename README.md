@@ -1,11 +1,15 @@
-# Rustream
+# RUstream
+
+**Are you streaming?**
 
 A tiny floating radio player widget for Windows and macOS.
 
-Rustream was born as a tiny Rust widget for Windows — a dark little card
-that floats above your work, plays a stream, and shows what is playing.
-It has since grown a native macOS sibling. No WebView, no bundled browser,
-no account, no tracking: just a small native player on each platform.
+RUstream reads two ways: *Rust* + *stream*, where it was born — a tiny
+Rust widget for Windows, a dark little card that floats above your work,
+plays a stream, and shows what is playing — and *are you streaming?*,
+which is the only question it ever asks. It has since grown a native
+macOS sibling. No WebView, no bundled browser, no account, no tracking:
+just a small native player on each platform.
 
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -14,7 +18,7 @@ no account, no tracking: just a small native player on each platform.
 
 - **Floating dark card** (480×76, mini mode 300×56) with a per-station
   accent colour on a black-graphite base. Drag it anywhere, pin it on top.
-- **Bring your own stations.** Rustream ships with no stations built in.
+- **Bring your own stations.** RUstream ships with no stations built in.
   Add any direct MP3/AAC stream URL, or import a preset file with a whole
   list at once.
 - **Now-playing titles** read from the stream: AzuraCast now-playing API,
