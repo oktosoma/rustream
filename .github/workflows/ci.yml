@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths: ["windows/**", "macos/**", ".github/workflows/ci.yml"]
+  pull_request:
+    paths: ["windows/**", "macos/**", ".github/workflows/ci.yml"]
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Rustream.exe
+        working-directory: windows
+        run: python -c "import base64,pathlib; [pathlib.Path(n).write_bytes(base64.b64decode(pathlib.Path(n+'.b64').read_text())) for n in ('icon.ico','icon.png')]" && cargo build --release
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Rustream.app (universal)
+        run: bash macos/build.sh
