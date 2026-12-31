@@ -1,0 +1,32 @@
+{
+  "stations": [
+    {
+      "name": "Example Jazz",
+      "url": "https://stream.example.com/listen/jazz/jazz",
+      "tagline": "Jazz • 100.4 FM",
+      "accent": "#a78bfa",
+      "tags": [
+        "jazz"
+      ]
+    },
+    {
+      "name": "Example News",
+      "url": "https://stream.example.com/news.mp3",
+      "tagline": "News & talk",
+      "accent": "#ef4444",
+      "tags": [
+        "news"
+      ]
+    },
+    {
+      "name": "Example Provider Station",
+      "url": "https://stream.example.com/example.aac",
+      "tagline": "Hits • 98.7 FM",
+      "accent": "#f5b942",
+      "meta": {
+        "type": "triton",
+        "mount": "EXAMPLE_MOUNT"
+      }
+    }
+  ]
+}

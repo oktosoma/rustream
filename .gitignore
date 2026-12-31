@@ -1,0 +1,10 @@
+# Rust
+windows/target/
+
+# macOS build output (icon.png is generated from icon.png.b64)
+macos/build/
+macos/icon.png
+
+# OS / editor noise
+.DS_Store
+*.swp
