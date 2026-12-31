@@ -882,7 +882,7 @@ fn draw(st: &State, p: &Painter) {
 
     let title_w = if mini { 150.0 } else { 218.0 };
     let title_y = if mini { y + 25.0 } else { y + 31.0 };
-    let display_title = if st.buffering && st.desired_playing {
+    let display_title = if st.buffering && st.desired_playing && !st.playing {
         "Buffering…".to_string()
     } else {
         st.title.clone()
@@ -2103,7 +2103,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 } else if event == MF_MEDIA_ENGINE_EVENT_WAITING.0
                     || event == MF_MEDIA_ENGINE_EVENT_STALLED.0
                 {
-                    if st.desired_playing {
+                    if st.desired_playing && !st.playing {
                         st.buffering = true;
                     }
                 } else if event == MF_MEDIA_ENGINE_EVENT_ERROR.0
