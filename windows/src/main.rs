@@ -5,8 +5,8 @@
 //! alpha) window. One small .exe; the only dependencies are Windows itself.
 //!
 //! Rustream ships with no stations. Add your own stream URLs, or import a
-//! preset JSON file (see preset.example.json in the repository). Stations
-//! can be exported back to a preset file to share or back up.
+//! preset JSON file or link (see preset.example.json in the repository).
+//! Stations can be exported back to a preset file to share or back up.
 //!
 //! - Floating dark card, 480x76 (mini 300x56), drag anywhere, pin = topmost
 //! - Per-station accent colour on a black-graphite base
@@ -495,6 +495,7 @@ enum Hit {
     Minimize,
     Close,
     StationName,
+    Search,
     Chip(usize),
 }
 
@@ -519,6 +520,8 @@ struct State {
     hover: Hit,
     mouse_in: bool,
     picker_open: bool,
+    picker_scroll: usize, // first visible chip row in the picker
+    picker_search: String,
     dragging_volume: bool,
     started: Instant,
     meta_shared: Arc<Mutex<MetaTarget>>,
@@ -539,8 +542,9 @@ impl State {
         if self.settings.mini {
             (300.0, 56.0)
         } else if self.picker_open {
-            let rows = ((self.stations.len() + 1) as f32 / 3.0).ceil();
-            (480.0, 88.0 + rows * 44.0)
+            let rows = picker_visible_rows(self) as f32;
+            let search = if self.stations.len() > PICKER_SEARCH_THRESHOLD { 44.0 } else { 0.0 };
+            (480.0, 88.0 + search + rows * 44.0)
         } else {
             (480.0, 76.0)
         }
@@ -739,6 +743,49 @@ fn paint(st: &State) {
     }
 }
 
+// ---------------------------------------------------------------- picker
+
+const PICKER_MAX_ROWS: usize = 4;
+const PICKER_SEARCH_THRESHOLD: usize = 12;
+
+/// Station indices matching the picker search text (all when empty).
+fn picker_filtered(st: &State) -> Vec<usize> {
+    let query = st.picker_search.trim().to_lowercase();
+    st.stations.iter().enumerate()
+        .filter(|(_, station)| query.is_empty() || station.name.to_lowercase().contains(&query))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Total chip rows including the "+ Add station" chip.
+fn picker_total_rows(st: &State) -> usize {
+    (picker_filtered(st).len() + 1).div_ceil(3)
+}
+
+fn picker_visible_rows(st: &State) -> usize {
+    picker_total_rows(st).min(PICKER_MAX_ROWS)
+}
+
+fn picker_max_scroll(st: &State) -> usize {
+    picker_total_rows(st).saturating_sub(PICKER_MAX_ROWS)
+}
+
+fn picker_scroll(st: &State) -> usize {
+    st.picker_scroll.min(picker_max_scroll(st))
+}
+
+/// Y offset of the first chip row (below the search field when shown).
+fn picker_chips_top(st: &State) -> f32 {
+    let search = if st.stations.len() > PICKER_SEARCH_THRESHOLD { 44.0 } else { 0.0 };
+    MARGIN + 84.0 + search
+}
+
+fn close_picker(st: &mut State) {
+    st.picker_open = false;
+    st.picker_scroll = 0;
+    st.picker_search.clear();
+}
+
 // ---------------------------------------------------------------- layout
 
 struct Layout {
@@ -783,10 +830,10 @@ fn layout(st: &State) -> Layout {
     }
 }
 
-fn chip_rect(i: usize) -> (f32, f32, f32, f32) {
-    let col = (i % 3) as f32;
-    let row = (i / 3) as f32;
-    (MARGIN + 12.0 + col * 156.0, MARGIN + 84.0 + row * 44.0, 148.0, 36.0)
+fn chip_rect(top: f32, slot: usize) -> (f32, f32, f32, f32) {
+    let col = (slot % 3) as f32;
+    let row = (slot / 3) as f32;
+    (MARGIN + 12.0 + col * 156.0, top + row * 44.0, 148.0, 36.0)
 }
 
 fn hit_test(st: &State, x: f32, y: f32) -> Hit {
@@ -810,9 +857,21 @@ fn hit_test(st: &State, x: f32, y: f32) -> Hit {
             return Hit::Volume;
         }
         if st.picker_open {
-            for i in 0..=st.stations.len() {
-                let (cx, cy, cw2, ch2) = chip_rect(i);
+            if st.stations.len() > PICKER_SEARCH_THRESHOLD
+                && x >= MARGIN + 12.0 && x <= MARGIN + cw - 12.0
+                && y >= MARGIN + 84.0 && y <= MARGIN + 120.0
+            {
+                return Hit::Search;
+            }
+            let filtered = picker_filtered(st);
+            let top = picker_chips_top(st);
+            let first = picker_scroll(st) * 3;
+            let last = (first + PICKER_MAX_ROWS * 3).min(filtered.len() + 1);
+            for slot in first..last {
+                let (cx, cy, cw2, ch2) = chip_rect(top, slot - first);
                 if x >= cx && x <= cx + cw2 && y >= cy && y <= cy + ch2 {
+                    // station index, or stations.len() for the "+ Add" chip
+                    let i = if slot < filtered.len() { filtered[slot] } else { st.stations.len() };
                     return Hit::Chip(i);
                 }
             }
@@ -950,17 +1009,42 @@ fn draw(st: &State, p: &Painter) {
         p.line(l.close.0 + 4.5, l.close.1 - 4.5, l.close.0 - 4.5, l.close.1 + 4.5, GREY, 2.0);
     }
 
-    // station picker chips
+    // station picker: search field (large lists), scrollable chip grid
     if st.picker_open && !mini {
-        for (i, station) in st.stations.iter().enumerate() {
-            let (cx, cy, chw, chh) = chip_rect(i);
+        if st.stations.len() > PICKER_SEARCH_THRESHOLD {
+            let (sx, sy, sw, sh) = (x + 12.0, y + 84.0, cw - 24.0, 36.0);
+            p.fill_rounded(sx, sy, sw, sh, 18.0, 0xFF14171D);
+            p.stroke_rounded(sx + 0.5, sy + 0.5, sw - 1.0, sh - 1.0, 18.0,
+                             accent & 0x00FFFFFF | 0x55000000, 1.0);
+            if st.picker_search.is_empty() {
+                p.text("Search stations…", sx + 16.0, sy + 9.0, sw - 32.0, 13.0, false, GREY);
+            } else {
+                let shown = format!("{}|", st.picker_search);
+                p.text(&shown, sx + 16.0, sy + 9.0, sw - 32.0, 13.0, false, WHITE);
+            }
+        }
+        let filtered = picker_filtered(st);
+        let top = picker_chips_top(st);
+        let first = picker_scroll(st) * 3;
+        let last = (first + PICKER_MAX_ROWS * 3).min(filtered.len() + 1);
+        for slot in first..last {
+            let (cx, cy, chw, chh) = chip_rect(top, slot - first);
+            if slot == filtered.len() {
+                // "+ Add" chip for a custom stream
+                let i = st.stations.len();
+                p.fill_rounded(cx, cy, chw, chh, 18.0, if st.hover == Hit::Chip(i) { 0xFF262B35 } else { 0xFF14171D });
+                p.stroke_rounded(cx + 0.5, cy + 0.5, chw - 1.0, chh - 1.0, 18.0, 0x40FFFFFF, 1.0);
+                let label = "+ Add station";
+                let w = p.measure(label, 13.0, true);
+                p.text(label, cx + (chw - w) / 2.0, cy + 9.0, w + 4.0, 13.0, true, GREY);
+                continue;
+            }
+            let i = filtered[slot];
+            let station = &st.stations[i];
             let selected = i == st.settings.station;
             if selected {
                 p.fill_rounded(cx, cy, chw, chh, 18.0, station.accent);
-                p.text(&station.name, cx, cy + 9.0, chw, 13.0, true, 0xFF14100A);
-                // centre-ish: redraw with measured offset
                 let w = p.measure(&station.name, 13.0, true);
-                p.fill_rounded(cx, cy, chw, chh, 18.0, station.accent);
                 p.text(&station.name, cx + (chw - w) / 2.0, cy + 9.0, w + 4.0, 13.0, true, 0xFF14100A);
             } else {
                 p.fill_rounded(cx, cy, chw, chh, 18.0, if st.hover == Hit::Chip(i) { 0xFF262B35 } else { 0xFF1C2029 });
@@ -969,14 +1053,19 @@ fn draw(st: &State, p: &Painter) {
                 p.text(&station.name, cx + 30.0, cy + 9.0, chw - 34.0, 13.0, true, WHITE);
             }
         }
-        // "+ Add" chip for a custom stream
-        let i = st.stations.len();
-        let (cx, cy, chw, chh) = chip_rect(i);
-        p.fill_rounded(cx, cy, chw, chh, 18.0, if st.hover == Hit::Chip(i) { 0xFF262B35 } else { 0xFF14171D });
-        p.stroke_rounded(cx + 0.5, cy + 0.5, chw - 1.0, chh - 1.0, 18.0, 0x40FFFFFF, 1.0);
-        let label = "+ Add station";
-        let w = p.measure(label, 13.0, true);
-        p.text(label, cx + (chw - w) / 2.0, cy + 9.0, w + 4.0, 13.0, true, GREY);
+        if filtered.is_empty() {
+            p.text("No stations match.", x + 16.0, top + 53.0, cw - 32.0, 13.0, false, GREY);
+        }
+        // subtle scrollbar when the grid scrolls
+        let total_rows = picker_total_rows(st);
+        if total_rows > PICKER_MAX_ROWS {
+            let track_h = PICKER_MAX_ROWS as f32 * 44.0 - 8.0;
+            let thumb_h = (track_h * PICKER_MAX_ROWS as f32 / total_rows as f32).max(24.0);
+            let max_scroll = picker_max_scroll(st) as f32;
+            let thumb_y = top + (track_h - thumb_h) * (picker_scroll(st) as f32 / max_scroll);
+            p.fill_rounded(x + cw - 7.0, top, 3.0, track_h, 1.5, 0x22FFFFFF);
+            p.fill_rounded(x + cw - 7.0, thumb_y, 3.0, thumb_h, 1.5, 0x66FFFFFF);
+        }
     }
 }
 
@@ -1036,7 +1125,7 @@ fn engine_load(st: &State) {
 
 fn http_get(host: &str, path: &str) -> Option<String> {
     unsafe {
-        let agent = wide("Rustream/1.0");
+        let agent = wide("Rustream/1.1");
         let session = WinHttpOpen(PCWSTR(agent.as_ptr()), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   PCWSTR::null(), PCWSTR::null(), 0);
         if session.is_null() { return None; }
@@ -1128,7 +1217,7 @@ fn parse_url(url: &str) -> Option<(bool, String, u16, String)> {
 fn icy_title(url: &str) -> Option<(String, String)> {
     let (secure, host, port, path) = parse_url(url)?;
     unsafe {
-        let agent = wide("Rustream/1.0");
+        let agent = wide("Rustream/1.1");
         let session = WinHttpOpen(PCWSTR(agent.as_ptr()), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   PCWSTR::null(), PCWSTR::null(), 0);
         if session.is_null() { return None; }
@@ -1189,9 +1278,15 @@ fn icy_title(url: &str) -> Option<(String, String)> {
 
 
 fn http_get_url(url: &str) -> Option<String> {
+    http_fetch_text(url, 262_144)
+}
+
+/// GET a text document with a hard size cap. None on network error,
+/// non-200 status, or a body larger than `limit` bytes.
+fn http_fetch_text(url: &str, limit: usize) -> Option<String> {
     let (secure, host, port, path) = parse_url(url)?;
     unsafe {
-        let agent = wide("Rustream/1.0");
+        let agent = wide("Rustream/1.1");
         let session = WinHttpOpen(PCWSTR(agent.as_ptr()), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   PCWSTR::null(), PCWSTR::null(), 0);
         if session.is_null() { return None; }
@@ -1212,18 +1307,36 @@ fn http_get_url(url: &str) -> Option<String> {
             if WinHttpSendRequest(request, None, None, 0, 0, 0).is_ok()
                 && WinHttpReceiveResponse(request, std::ptr::null_mut()).is_ok()
             {
-                let mut body: Vec<u8> = Vec::new();
-                loop {
-                    let mut buf = [0u8; 4096];
-                    let mut read: u32 = 0;
-                    if WinHttpReadData(request, buf.as_mut_ptr() as *mut c_void,
-                                       buf.len() as u32, &mut read).is_err() || read == 0 {
-                        break;
+                let mut status: u32 = 0;
+                let mut status_len = 4u32;
+                let status_ok = WinHttpQueryHeaders(
+                    request,
+                    WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                    PCWSTR::null(),
+                    Some(&mut status as *mut u32 as *mut c_void),
+                    &mut status_len,
+                    std::ptr::null_mut(),
+                ).is_ok() && status == 200;
+                if status_ok {
+                    let mut body: Vec<u8> = Vec::new();
+                    let mut too_big = false;
+                    loop {
+                        let mut buf = [0u8; 8192];
+                        let mut read: u32 = 0;
+                        if WinHttpReadData(request, buf.as_mut_ptr() as *mut c_void,
+                                           buf.len() as u32, &mut read).is_err() || read == 0 {
+                            break;
+                        }
+                        body.extend_from_slice(&buf[..read as usize]);
+                        if body.len() > limit {
+                            too_big = true;
+                            break;
+                        }
                     }
-                    body.extend_from_slice(&buf[..read as usize]);
-                    if body.len() > 262_144 { break; }
+                    if !too_big {
+                        out = Some(String::from_utf8_lossy(&body).into_owned());
+                    }
                 }
-                out = Some(String::from_utf8_lossy(&body).into_owned());
             }
             let _ = WinHttpCloseHandle(request);
         }
@@ -1451,11 +1564,18 @@ fn show_menu(st: &mut State, x: i32, y: i32) {
         };
         add(1, if st.desired_playing { "Pause" } else { "Play" }, false);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        for (i, station) in st.stations.iter().enumerate() {
-            add(100 + i, &station.name, i == st.settings.station);
+        if st.stations.len() > 20 {
+            // too many to list; the picker (with search) is the way in
+            let label = wide(&format!("{} stations — pick from the widget", st.stations.len()));
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(label.as_ptr()));
+        } else {
+            for (i, station) in st.stations.iter().enumerate() {
+                add(100 + i, &station.name, i == st.settings.station);
+            }
         }
         add(8, "Add custom station…", false);
         add(10, "Import preset…", false);
+        add(12, "Import preset from URL…", false);
         add(11, "Export preset…", false);
         if st.has_station() {
             add(9, "Remove this station", false);
@@ -1480,7 +1600,7 @@ fn show_menu(st: &mut State, x: i32, y: i32) {
             }
             3 => {
                 st.settings.mini = !st.settings.mini;
-                st.picker_open = false;
+                close_picker(st);
                 save_settings(st);
                 resize_window(st);
             }
@@ -1510,6 +1630,7 @@ fn show_menu(st: &mut State, x: i32, y: i32) {
             8 => add_custom_station(st),
             9 => remove_station(st),
             10 => import_preset(st),
+            12 => import_preset_from_url(st),
             11 => export_preset(st),
             id if (100..100 + st.stations.len() as i32).contains(&id) => {
                 set_station(st, (id - 100) as usize);
@@ -1775,6 +1896,33 @@ fn message_box(owner: HWND, text: &str) {
     }
 }
 
+/// Merge incoming stations, skipping duplicates by stream URL.
+/// Returns (added, skipped).
+fn merge_preset(st: &mut State, incoming: Vec<Station>) -> (usize, usize) {
+    let was_empty = st.stations.is_empty();
+    let (mut added, mut skipped) = (0usize, 0usize);
+    for station in incoming {
+        if st.stations.iter().any(|x| x.url == station.url) {
+            skipped += 1;
+            continue;
+        }
+        st.stations.push(station);
+        added += 1;
+    }
+    save_stations(&st.stations);
+    if was_empty && !st.stations.is_empty() {
+        set_station(st, 0);
+    } else {
+        resize_window(st);
+    }
+    (added, skipped)
+}
+
+fn import_summary(added: usize, skipped: usize) -> String {
+    let noun = |n: usize| if n == 1 { "station" } else { "stations" };
+    format!("{} {} added, {} already in your list.", added, noun(added), skipped)
+}
+
 fn import_preset(st: &mut State) {
     let Some(path) = preset_file_dialog(st.hwnd, false, "Import station preset") else {
         return;
@@ -1785,22 +1933,113 @@ fn import_preset(st: &mut State) {
         message_box(st.hwnd, "That file is not a valid Rustream preset.");
         return;
     };
-    let was_empty = st.stations.is_empty();
-    let mut added = 0usize;
-    for station in incoming {
-        if st.stations.iter().any(|x| x.url == station.url) {
-            continue;
+    let (added, skipped) = merge_preset(st, incoming);
+    message_box(st.hwnd, &import_summary(added, skipped));
+}
+
+/// One-field dialog asking for a preset link. Reuses the add-station
+/// dialog machinery with both edit handles pointing at the URL field.
+fn preset_url_dialog(st: &State) -> Option<String> {
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let class_name = wide("RustreamAddStation");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(add_dialog_wndproc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        let mut work = RECT::default();
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0,
+                                      Some(&mut work as *mut RECT as *mut c_void),
+                                      SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        let scale = GetDpiForWindow(st.hwnd) as f32 / 96.0;
+        let sc = |v: i32| (v as f32 * scale).round() as i32;
+        let (dw, dh) = (sc(440), sc(196));
+        let dx = work.left + ((work.right - work.left) - dw) / 2;
+        let dy = work.top + ((work.bottom - work.top) - dh) / 2;
+
+        let title = wide("Import preset from URL");
+        let dialog = CreateWindowExW(
+            WS_EX_TOPMOST,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            dx, dy, dw, dh,
+            Some(st.hwnd), None, Some(hinst.into()), None,
+        );
+        let std::result::Result::Ok(dialog) = dialog else { return None };
+
+        let font = GetStockObject(DEFAULT_GUI_FONT);
+        let make = |class: &str, text: &str, style: WINDOW_STYLE, x: i32, y: i32, w: i32, h: i32, id: usize| -> HWND {
+            let class_w = wide(class);
+            let text_w = wide(text);
+            let ctrl = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(class_w.as_ptr()),
+                PCWSTR(text_w.as_ptr()),
+                WS_CHILD | WS_VISIBLE | style,
+                sc(x), sc(y), sc(w), sc(h),
+                Some(dialog), Some(HMENU(id as *mut c_void)), Some(hinst.into()), None,
+            ).unwrap_or_default();
+            SendMessageW(ctrl, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+            ctrl
+        };
+        make("STATIC", "Preset link (https://…/preset.json)", WINDOW_STYLE(0), 20, 16, 390, 20, 0);
+        let url_edit = make("EDIT", "", WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32) | WS_BORDER,
+                            20, 38, 390, 26, 11);
+        make("BUTTON", "Import", WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
+             216, 84, 94, 30, 1);
+        make("BUTTON", "Cancel", WS_TABSTOP, 316, 84, 94, 30, 2);
+
+        let mut dlg = Box::new(AddDialog {
+            name_edit: url_edit,
+            url_edit,
+            accepted: false,
+            done: false,
+            name: String::new(),
+            url: String::new(),
+        });
+        SetWindowLongPtrW(dialog, GWLP_USERDATA, &mut *dlg as *mut AddDialog as isize);
+        let _ = EnableWindow(st.hwnd, false);
+        let _ = ShowWindow(dialog, SW_SHOW);
+        let _ = SetForegroundWindow(dialog);
+        let _ = SetFocus(Some(url_edit));
+
+        let mut msg = MSG::default();
+        while !dlg.done && GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if !IsDialogMessageW(dialog, &msg).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
-        st.stations.push(station);
-        added += 1;
+        let _ = EnableWindow(st.hwnd, true);
+        let _ = SetForegroundWindow(st.hwnd);
+
+        if dlg.accepted { Some(dlg.url.clone()) } else { None }
     }
-    save_stations(&st.stations);
-    if was_empty && !st.stations.is_empty() {
-        set_station(st, 0);
-    } else {
-        paint(st);
+}
+
+fn import_preset_from_url(st: &mut State) {
+    let Some(url) = preset_url_dialog(st) else { return };
+    if !is_stream_url(&url) {
+        message_box(st.hwnd, "Paste a preset link starting with http:// or https://");
+        return;
     }
-    message_box(st.hwnd, &format!("Imported {added} station(s)."));
+    let Some(text) = http_fetch_text(&url, 1_048_576) else {
+        message_box(st.hwnd, "Could not download that preset. Check the link and try again.");
+        return;
+    };
+    let Some(incoming) = parse_preset(&text) else {
+        message_box(st.hwnd, "That link is not a valid Rustream preset.");
+        return;
+    };
+    let (added, skipped) = merge_preset(st, incoming);
+    message_box(st.hwnd, &import_summary(added, skipped));
 }
 
 fn export_preset(st: &mut State) {
@@ -2234,13 +2473,23 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         if st.settings.mini {
                             st.settings.mini = false;
                             save_settings(st);
+                        } else if st.picker_open {
+                            close_picker(st);
                         } else {
-                            st.picker_open = !st.picker_open;
+                            st.picker_open = true;
+                            st.picker_search.clear();
+                            // start scrolled so the current station is visible
+                            st.picker_scroll = (st.settings.station / 3)
+                                .min(picker_max_scroll(st));
+                            let _ = SetFocus(Some(hwnd));
                         }
                         resize_window(st);
                     }
+                    Hit::Search => {
+                        let _ = SetFocus(Some(hwnd));
+                    }
                     Hit::Chip(i) => {
-                        st.picker_open = false;
+                        close_picker(st);
                         resize_window(st);
                         if i >= st.stations.len() {
                             add_custom_station(st);
@@ -2270,7 +2519,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / scale;
                 if hit_test(st, x, y) == Hit::Drag {
                     st.settings.mini = !st.settings.mini;
-                    st.picker_open = false;
+                    close_picker(st);
                     save_settings(st);
                     resize_window(st);
                 }
@@ -2278,9 +2527,68 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_NCLBUTTONDBLCLK => {
                 st.settings.mini = !st.settings.mini;
-                st.picker_open = false;
+                close_picker(st);
                 save_settings(st);
                 resize_window(st);
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                if st.picker_open && !st.settings.mini {
+                    let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+                    if delta > 0 {
+                        st.picker_scroll = picker_scroll(st).saturating_sub(1);
+                    } else if delta < 0 {
+                        st.picker_scroll = (picker_scroll(st) + 1).min(picker_max_scroll(st));
+                    }
+                    paint(st);
+                }
+                LRESULT(0)
+            }
+            WM_CHAR => {
+                if st.picker_open && st.stations.len() > PICKER_SEARCH_THRESHOLD {
+                    match wparam.0 as u32 {
+                        8 => { // backspace
+                            st.picker_search.pop();
+                            st.picker_scroll = 0;
+                            resize_window(st);
+                        }
+                        27 => { // escape: clear search, or close when already clear
+                            if st.picker_search.is_empty() {
+                                close_picker(st);
+                            } else {
+                                st.picker_search.clear();
+                                st.picker_scroll = 0;
+                            }
+                            resize_window(st);
+                        }
+                        c if c >= 32 && c != 127 => {
+                            if let Some(ch) = char::from_u32(c) {
+                                if st.picker_search.chars().count() < 40 {
+                                    st.picker_search.push(ch);
+                                    st.picker_scroll = 0;
+                                    resize_window(st);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                if st.picker_open && !st.settings.mini {
+                    match wparam.0 as u16 {
+                        0x28 => { // VK_DOWN
+                            st.picker_scroll = (picker_scroll(st) + 1).min(picker_max_scroll(st));
+                            paint(st);
+                        }
+                        0x26 => { // VK_UP
+                            st.picker_scroll = picker_scroll(st).saturating_sub(1);
+                            paint(st);
+                        }
+                        _ => {}
+                    }
+                }
                 LRESULT(0)
             }
             WM_RBUTTONUP => {
@@ -2449,6 +2757,8 @@ fn main() {
             hover: Hit::None,
             mouse_in: false,
             picker_open: false,
+            picker_scroll: 0,
+            picker_search: String::new(),
             dragging_volume: false,
             started: Instant::now(),
             meta_shared: meta_shared.clone(),

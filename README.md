@@ -19,8 +19,9 @@ just a small native player on each platform.
 - **Floating dark card** (480×76, mini mode 300×56) with a per-station
   accent colour on a black-graphite base. Drag it anywhere, pin it on top.
 - **Bring your own stations.** RUstream ships with no stations built in.
-  Add any direct MP3/AAC stream URL, or import a preset file with a whole
-  list at once.
+  Add any direct MP3/AAC stream URL one by one, or import a preset file —
+  or just a preset link — with a whole list at once. Duplicates are
+  skipped, and large lists get a searchable, scrollable station picker.
 - **Now-playing titles** read from the stream: AzuraCast now-playing API,
   ICY `StreamTitle` metadata, or a metadata provider declared in a preset.
 - **Song-change toast** — a small "now playing" card that appears for a
@@ -55,7 +56,16 @@ Right-click the widget (Windows) or use the menu bar icon (macOS):
   (MP3/AAC, e.g. an Icecast, Shoutcast or AzuraCast `/listen/...` URL).
   Web page URLs, YouTube and Spotify links are not streams and will not play.
 - **Import preset…** — load a preset JSON file (see below).
+- **Import preset from URL…** — paste a link to a preset JSON file and
+  RUstream downloads it for you. No file to save first: share one link,
+  everyone imports from it. Stations already in your list are skipped,
+  and you get a summary of what was added.
 - **Export preset…** — save your station list to share or back up.
+  Host the file anywhere public and others can import it by link.
+
+With more than a dozen stations the picker grows a search box and the
+chip grid scrolls, so even a preset with hundreds of stations stays
+usable. With a handful of favourites, none of that gets in your way.
 - **Remove this station** — removes the station that is currently selected.
 
 ## Preset format

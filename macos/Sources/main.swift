@@ -1,6 +1,7 @@
 // Rustream for macOS — floating radio widget (Intel + Apple Silicon).
 // SwiftUI/AppKit panel, AVPlayer audio, menu bar item.
-// Ships with no stations: add your own stream URLs or import a preset.
+// Ships with no stations: add your own stream URLs or import a preset
+// file or link.
 
 import AppKit
 import AVFoundation
@@ -130,6 +131,7 @@ final class PlayerState: ObservableObject {
     @Published var volume: Double
     @Published var mini: Bool
     @Published var pickerOpen = false
+    @Published var pickerSearch = ""
     @Published var pinned: Bool
     @Published var notifications: Bool
 
@@ -227,6 +229,7 @@ final class PlayerState: ObservableObject {
         desiredPlaying = true
         notifyNextSong = true
         pickerOpen = false
+        pickerSearch = ""
         loadStream()
         fetchMetadata()
         onLayoutChange?()
@@ -287,16 +290,20 @@ final class PlayerState: ObservableObject {
         }
     }
 
-    /// Merges a preset file into the station list. Returns stations added,
-    /// or nil when the file is not a valid preset.
-    func importPreset(from fileURL: URL) -> Int? {
-        guard let data = try? Data(contentsOf: fileURL),
-              let incoming = decodePreset(data) else { return nil }
+    /// Merges incoming stations, skipping duplicates by stream URL.
+    /// Returns (added, skipped).
+    @discardableResult
+    func mergePreset(_ incoming: [Station]) -> (added: Int, skipped: Int) {
         let wasEmpty = stations.isEmpty
         var added = 0
-        for station in incoming where !stations.contains(where: { $0.urlString == station.urlString }) {
-            stations.append(station)
-            added += 1
+        var skipped = 0
+        for station in incoming {
+            if stations.contains(where: { $0.urlString == station.urlString }) {
+                skipped += 1
+            } else {
+                stations.append(station)
+                added += 1
+            }
         }
         saveStations()
         if wasEmpty && hasStation {
@@ -304,7 +311,43 @@ final class PlayerState: ObservableObject {
         } else {
             onLayoutChange?()
         }
-        return added
+        return (added, skipped)
+    }
+
+    /// Imports a preset file. Returns (added, skipped), or nil when the
+    /// file is not a valid preset.
+    func importPreset(from fileURL: URL) -> (added: Int, skipped: Int)? {
+        guard let data = try? Data(contentsOf: fileURL),
+              let incoming = decodePreset(data) else { return nil }
+        return mergePreset(incoming)
+    }
+
+    /// Downloads a preset from a link and merges it. Completion runs on
+    /// the main queue with (added, skipped) or an error message.
+    func importPreset(fromURL url: URL,
+                      completion: @escaping ((added: Int, skipped: Int)?, String?) -> Void) {
+        guard url.scheme == "http" || url.scheme == "https" else {
+            completion(nil, "Paste a preset link starting with http:// or https://")
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.setValue("Rustream/1.1", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard status == 200, let data, data.count <= 1_048_576 else {
+                    completion(nil, "Could not download that preset. Check the link and try again.")
+                    return
+                }
+                guard let incoming = decodePreset(data) else {
+                    completion(nil, "That link is not a valid Rustream preset.")
+                    return
+                }
+                completion(self.mergePreset(incoming), nil)
+            }
+        }.resume()
     }
 
     func exportPreset(to fileURL: URL) -> Bool {
@@ -321,6 +364,7 @@ final class PlayerState: ObservableObject {
     func toggleMini() {
         mini.toggle()
         pickerOpen = false
+        pickerSearch = ""
         defaults.set(mini, forKey: "mini")
         onLayoutChange?()
     }
@@ -331,6 +375,7 @@ final class PlayerState: ObservableObject {
             defaults.set(false, forKey: "mini")
         } else {
             pickerOpen.toggle()
+            if !pickerOpen { pickerSearch = "" }
         }
         onLayoutChange?()
     }
@@ -777,27 +822,67 @@ struct PlayerView: View {
             .frame(height: 76)
 
             if state.pickerOpen {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                    ForEach(Array(state.stations.enumerated()), id: \.element.id) { index, station in
-                        chip(index: index, station: station)
-                    }
-                    Button { state.onAddStation?() } label: {
-                        Text("+ Add station")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(Color(hex: 0x8B94A0))
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
+                VStack(spacing: 8) {
+                    if state.stations.count > 12 {
+                        TextField("Search stations…", text: $state.pickerSearch)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
                             .frame(height: 36)
                             .background(Capsule().fill(Color(hex: 0x14171D)))
-                            .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 1))
+                            .overlay(Capsule().stroke(state.station.accent.opacity(0.4), lineWidth: 1))
+                            .onChange(of: state.pickerSearch) { _ in
+                                state.onLayoutChange?()
+                            }
                     }
-                    .buttonStyle(.plain)
+                    ScrollView {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                            ForEach(filteredStations, id: \.element.id) { index, station in
+                                chip(index: index, station: station)
+                            }
+                            Button { state.onAddStation?() } label: {
+                                Text("+ Add station")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(Color(hex: 0x8B94A0))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 36)
+                                    .background(Capsule().fill(Color(hex: 0x14171D)))
+                                    .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        if filteredStations.isEmpty {
+                            Text("No stations match.")
+                                .font(.system(size: 13))
+                                .foregroundColor(Color(hex: 0x8B94A0))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 4)
+                        }
+                    }
+                    .frame(height: pickerGridHeight)
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
             }
         }
         .frame(width: 480)
+    }
+
+    /// Stations matching the picker search, with their real indices.
+    private var filteredStations: [(index: Int, element: Station)] {
+        let query = state.pickerSearch.trimmingCharacters(in: .whitespaces).lowercased()
+        return Array(state.stations.enumerated())
+            .filter { query.isEmpty || $0.element.name.lowercased().contains(query) }
+            .map { (index: $0.offset, element: $0.element) }
+    }
+
+    /// Chip grid height, capped at four rows; the rest scrolls.
+    private var pickerGridHeight: CGFloat {
+        let chips = filteredStations.count + 1 // + "+ Add station"
+        let rows = min((chips + 2) / 3, 4)
+        return CGFloat(rows * 44 - 8)
     }
 
     private var livePill: some View {
@@ -880,9 +965,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var panelSize: NSSize {
         if state.mini { return NSSize(width: 300, height: 56) }
         guard state.pickerOpen else { return NSSize(width: 480, height: 76) }
-        let chips = state.stations.count + 1 // stations + "+ Add station"
-        let rows = (chips + 2) / 3
-        return NSSize(width: 480, height: CGFloat(76 + rows * 44 + 12))
+        let query = state.pickerSearch.trimmingCharacters(in: .whitespaces).lowercased()
+        let matching = state.stations.filter {
+            query.isEmpty || $0.name.lowercased().contains(query)
+        }.count
+        let chips = matching + 1 // matching stations + "+ Add station"
+        let rows = min((chips + 2) / 3, 4) // cap at four rows; grid scrolls
+        let searchHeight = state.stations.count > 12 ? 44 : 0
+        return NSSize(width: 480, height: CGFloat(76 + searchHeight + rows * 44 + 4))
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -1042,11 +1132,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         add(state.isPlaying ? "Pause" : "Play", #selector(menuTogglePlay))
         menu.addItem(.separator())
-        for (index, station) in state.stations.enumerated() {
-            add(station.name, #selector(menuStation(_:)), checked: index == state.stationIndex, tag: index)
+        if state.stations.count > 20 {
+            // too many to list; the picker (with search) is the way in
+            let note = NSMenuItem(
+                title: "\(state.stations.count) stations — pick from the widget",
+                action: nil, keyEquivalent: "")
+            note.isEnabled = false
+            menu.addItem(note)
+        } else {
+            for (index, station) in state.stations.enumerated() {
+                add(station.name, #selector(menuStation(_:)), checked: index == state.stationIndex, tag: index)
+            }
         }
         add("Add Custom Station…", #selector(menuAddStation))
         add("Import Preset…", #selector(menuImportPreset))
+        add("Import Preset from URL…", #selector(menuImportPresetFromURL))
         add("Export Preset…", #selector(menuExportPreset))
         if state.hasStation {
             add("Remove This Station", #selector(menuRemoveStation))
@@ -1103,11 +1203,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        if let added = state.importPreset(from: url) {
-            showMessage("Imported \(added) station(s).")
+        if let result = state.importPreset(from: url) {
+            showMessage(importSummary(added: result.added, skipped: result.skipped))
             self.panel.orderFrontRegardless()
         } else {
             showMessage("That file is not a valid Rustream preset.")
+        }
+    }
+
+    private func importSummary(added: Int, skipped: Int) -> String {
+        let noun = added == 1 ? "station" : "stations"
+        return "\(added) \(noun) added, \(skipped) already in your list."
+    }
+
+    @objc private func menuImportPresetFromURL() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Import preset from URL"
+        alert.informativeText = "Paste a link to a preset JSON file. Stations already in your list are skipped."
+        alert.addButton(withTitle: "Import")
+        alert.addButton(withTitle: "Cancel")
+        let urlField = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        urlField.placeholderString = "https://…/preset.json"
+        alert.accessoryView = urlField
+        alert.window.initialFirstResponder = urlField
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let text = urlField.stringValue.trimmingCharacters(in: .whitespaces)
+        guard let url = URL(string: text),
+              url.scheme == "http" || url.scheme == "https" else {
+            showMessage("Paste a preset link starting with http:// or https://")
+            return
+        }
+        state.importPreset(fromURL: url) { [weak self] result, error in
+            guard let self else { return }
+            if let result {
+                self.showMessage(self.importSummary(added: result.added, skipped: result.skipped))
+                self.panel.orderFrontRegardless()
+            } else {
+                self.showMessage(error ?? "Could not download that preset.")
+            }
         }
     }
 
