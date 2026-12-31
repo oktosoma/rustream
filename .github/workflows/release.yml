@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Rustream.exe
+        working-directory: windows
+        run: python -c "import base64,pathlib; [pathlib.Path(n).write_bytes(base64.b64decode(pathlib.Path(n+'.b64').read_text())) for n in ('icon.ico','icon.png')]" && cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rustream-Windows
+          path: windows/target/release/Rustream.exe
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Rustream.app (universal)
+        run: bash macos/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rustream-macOS
+          path: macos/build/Rustream-macOS.zip
+
+  release:
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/Rustream-Windows/Rustream.exe
+            artifacts/Rustream-macOS/Rustream-macOS.zip
+          generate_release_notes: true
