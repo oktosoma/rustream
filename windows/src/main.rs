@@ -489,7 +489,7 @@ const WM_ENGINE: u32 = WM_APP + 1;
 const WM_METADATA: u32 = WM_APP + 2;
 const WM_TRAY: u32 = WM_APP + 3;
 const WM_UPDATE: u32 = WM_APP + 4;
-const VERSION: &str = "1.2.0";
+const VERSION: &str = "1.2.1";
 const ABOUT_URL: &str = "https://oktosoma.github.io/rustream/";
 const RELEASES_URL: &str = "https://github.com/oktosoma/rustream/releases/latest";
 const RELEASES_API_URL: &str = "https://api.github.com/repos/oktosoma/rustream/releases/latest";
@@ -1668,6 +1668,33 @@ fn show_menu(st: &mut State, x: i32, y: i32) {
 
 // ---------------------------------------------------------------- custom stations
 
+
+/// Window size for a dialog whose controls are laid out in a
+/// `client_w` x `client_h` logical (96-DPI) client area. Controls are
+/// positioned in client coordinates, so the caption and frame must be
+/// added on top of the scaled client size — passing the client height
+/// straight to CreateWindowExW clips the bottom row of buttons by the
+/// title-bar height (worse at scaled DPI).
+fn dialog_window_size(client_w: i32, client_h: i32, dpi: u32) -> (i32, i32) {
+    let scale = dpi as f32 / 96.0;
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: (client_w as f32 * scale).round() as i32,
+        bottom: (client_h as f32 * scale).round() as i32,
+    };
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(
+            &mut rect,
+            WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            false,
+            WS_EX_TOPMOST,
+            dpi,
+        );
+    }
+    (rect.right - rect.left, rect.bottom - rect.top)
+}
+
 struct AddDialog {
     name_edit: HWND,
     url_edit: HWND,
@@ -1756,7 +1783,7 @@ fn add_custom_station(st: &mut State) {
                                       SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         let scale = GetDpiForWindow(st.hwnd) as f32 / 96.0;
         let sc = |v: i32| (v as f32 * scale).round() as i32;
-        let (dw, dh) = (sc(440), sc(232));
+        let (dw, dh) = dialog_window_size(430, 192, GetDpiForWindow(st.hwnd));
         let dx = work.left + ((work.right - work.left) - dw) / 2;
         let dy = work.top + ((work.bottom - work.top) - dh) / 2;
 
@@ -2006,7 +2033,8 @@ fn remove_stations_dialog(st: &mut State) {
         let sc = |v: i32| (v as f32 * scale).round() as i32;
         let rows = st.stations.len().clamp(3, 12) as i32;
         let list_h = rows * 22 + 8;
-        let (dw, dh) = (sc(440), sc(16 + 20 + 8 + list_h + 14 + 30 + 20));
+        let (dw, dh) = dialog_window_size(430, 16 + 20 + 8 + list_h + 14 + 30 + 20,
+                                          GetDpiForWindow(st.hwnd));
         let dx = work.left + ((work.right - work.left) - dw) / 2;
         let dy = work.top + ((work.bottom - work.top) - dh) / 2;
 
@@ -2041,6 +2069,7 @@ fn remove_stations_dialog(st: &mut State) {
                         WS_TABSTOP | WS_BORDER | WS_VSCROLL
                             | WINDOW_STYLE((LBS_MULTIPLESEL | LBS_NOTIFY | LBS_HASSTRINGS) as u32),
                         20, 44, 390, list_h, 10);
+        SendMessageW(list, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(sc(22) as isize)));
         for station in &st.stations {
             let name_w = wide(&station.name);
             SendMessageW(list, LB_ADDSTRING, None, Some(LPARAM(name_w.as_ptr() as isize)));
@@ -2276,7 +2305,7 @@ fn preset_url_dialog(st: &State) -> Option<String> {
                                       SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         let scale = GetDpiForWindow(st.hwnd) as f32 / 96.0;
         let sc = |v: i32| (v as f32 * scale).round() as i32;
-        let (dw, dh) = (sc(440), sc(196));
+        let (dw, dh) = dialog_window_size(430, 134, GetDpiForWindow(st.hwnd));
         let dx = work.left + ((work.right - work.left) - dw) / 2;
         let dy = work.top + ((work.bottom - work.top) - dh) / 2;
 

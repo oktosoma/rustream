@@ -1,6 +1,6 @@
 [package]
 name = "rustream"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 description = "Rustream — a tiny native Rust floating radio player widget for Windows 11 (no WebView)"
 license = "MIT"
