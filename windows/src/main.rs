@@ -1298,66 +1298,200 @@ fn http_get_url(url: &str) -> Option<String> {
 /// GET a text document with a hard size cap. None on network error,
 /// non-200 status, or a body larger than `limit` bytes.
 fn http_fetch_text(url: &str, limit: usize) -> Option<String> {
-    let (secure, host, port, path) = parse_url(url)?;
-    unsafe {
-        let agent = wide(&format!("Rustream/{VERSION}"));
-        let session = WinHttpOpen(PCWSTR(agent.as_ptr()), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                  PCWSTR::null(), PCWSTR::null(), 0);
-        if session.is_null() { return None; }
-        let _ = WinHttpSetTimeouts(session, 3000, 3000, 5000, 5000);
-        let host_w = wide(&host);
-        let connect = WinHttpConnect(session, PCWSTR(host_w.as_ptr()), port, 0);
-        if connect.is_null() {
-            let _ = WinHttpCloseHandle(session);
-            return None;
+    http_fetch_text_detailed(url, limit).ok()
+}
+
+/// Like `http_fetch_text`, but the error says what went wrong (HTTP
+/// status, redirect problem, size) so callers can show it.
+///
+/// Redirects are followed manually (up to 5) instead of relying on
+/// WinHTTP's automatic handling, which does not fire for every
+/// shortener-style 301. https -> http downgrades are refused.
+fn http_fetch_text_detailed(url: &str, limit: usize) -> Result<String, String> {
+    let mut current = url.to_string();
+    for _ in 0..=5 {
+        let (secure, host, port, path) = parse_url(&current)
+            .ok_or_else(|| "That link is not a valid http(s) URL.".to_string())?;
+        let outcome = unsafe { http_get_once(secure, &host, port, &path, limit) }?;
+        match outcome {
+            FetchOutcome::Body(text) => return std::result::Result::Ok(text),
+            FetchOutcome::Redirect(location) => {
+                let next = resolve_location(&current, &location)
+                    .ok_or_else(|| "That link redirected somewhere invalid.".to_string())?;
+                let (next_secure, _, _, _) = parse_url(&next)
+                    .ok_or_else(|| "That link redirected somewhere invalid.".to_string())?;
+                if secure && !next_secure {
+                    return std::result::Result::Err("That link redirected from https to http, so it was not followed.".to_string());
+                }
+                current = next;
+            }
         }
-        let verb = wide("GET");
-        let path_w = wide(&path);
-        let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
-        let request = WinHttpOpenRequest(connect, PCWSTR(verb.as_ptr()), PCWSTR(path_w.as_ptr()),
-                                         PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags);
-        let mut out: Option<String> = None;
-        if !request.is_null() {
-            if WinHttpSendRequest(request, None, None, 0, 0, 0).is_ok()
-                && WinHttpReceiveResponse(request, std::ptr::null_mut()).is_ok()
-            {
-                let mut status: u32 = 0;
-                let mut status_len = 4u32;
-                let status_ok = WinHttpQueryHeaders(
-                    request,
-                    WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                    PCWSTR::null(),
-                    Some(&mut status as *mut u32 as *mut c_void),
-                    &mut status_len,
-                    std::ptr::null_mut(),
-                ).is_ok() && status == 200;
-                if status_ok {
-                    let mut body: Vec<u8> = Vec::new();
-                    let mut too_big = false;
-                    loop {
-                        let mut buf = [0u8; 8192];
-                        let mut read: u32 = 0;
-                        if WinHttpReadData(request, buf.as_mut_ptr() as *mut c_void,
-                                           buf.len() as u32, &mut read).is_err() || read == 0 {
-                            break;
-                        }
-                        body.extend_from_slice(&buf[..read as usize]);
-                        if body.len() > limit {
-                            too_big = true;
-                            break;
-                        }
+    }
+    std::result::Result::Err("That link redirected too many times.".to_string())
+}
+
+enum FetchOutcome {
+    Body(String),
+    Redirect(String),
+}
+
+/// One GET with WinHTTP automatic redirects disabled. std::result::Result::Ok(Body) on 200,
+/// std::result::Result::Ok(Redirect(location)) on 301/302/303/307/308, std::result::Result::Err(message) otherwise.
+unsafe fn http_get_once(
+    secure: bool,
+    host: &str,
+    port: u16,
+    path: &str,
+    limit: usize,
+) -> Result<FetchOutcome, String> {
+    let agent = wide(&format!("Rustream/{VERSION}"));
+    let session = WinHttpOpen(PCWSTR(agent.as_ptr()), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                              PCWSTR::null(), PCWSTR::null(), 0);
+    if session.is_null() {
+        return std::result::Result::Err("Could not start the download.".to_string());
+    }
+    let _ = WinHttpSetTimeouts(session, 3000, 3000, 5000, 5000);
+    let host_w = wide(host);
+    let connect = WinHttpConnect(session, PCWSTR(host_w.as_ptr()), port, 0);
+    if connect.is_null() {
+        let _ = WinHttpCloseHandle(session);
+        return std::result::Result::Err(format!("Could not connect to {host}."));
+    }
+    let verb = wide("GET");
+    let path_w = wide(path);
+    let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
+    let request = WinHttpOpenRequest(connect, PCWSTR(verb.as_ptr()), PCWSTR(path_w.as_ptr()),
+                                     PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags);
+    let mut out: Result<FetchOutcome, String> =
+        std::result::Result::Err("Could not start the download.".to_string());
+    if !request.is_null() {
+        // We follow redirects ourselves so shortener links (301 to a
+        // different host) work and downgrades can be refused.
+        let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
+        let _ = WinHttpSetOption(
+            Some(request as *const c_void),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&policy),
+        );
+        if WinHttpSendRequest(request, None, None, 0, 0, 0).is_err()
+            || WinHttpReceiveResponse(request, std::ptr::null_mut()).is_err()
+        {
+            out = std::result::Result::Err(format!("Could not download from {host}. Check the link and try again."));
+        } else {
+            let mut status: u32 = 0;
+            let mut status_len = 4u32;
+            let status_ok = WinHttpQueryHeaders(
+                request,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status as *mut u32 as *mut c_void),
+                &mut status_len,
+                std::ptr::null_mut(),
+            ).is_ok();
+            if !status_ok {
+                out = std::result::Result::Err("The server sent an unreadable response.".to_string());
+            } else if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                out = match query_header_string(request, WINHTTP_QUERY_LOCATION) {
+                    Some(location) if !location.trim().is_empty() => {
+                        std::result::Result::Ok(FetchOutcome::Redirect(location.trim().to_string()))
                     }
-                    if !too_big {
-                        out = Some(String::from_utf8_lossy(&body).into_owned());
+                    _ => std::result::Result::Err(format!("The link redirected (HTTP {status}) without a destination.")),
+                };
+            } else if status == 200 {
+                let mut body: Vec<u8> = Vec::new();
+                let mut too_big = false;
+                loop {
+                    let mut buf = [0u8; 8192];
+                    let mut read: u32 = 0;
+                    if WinHttpReadData(request, buf.as_mut_ptr() as *mut c_void,
+                                       buf.len() as u32, &mut read).is_err() || read == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&buf[..read as usize]);
+                    if body.len() > limit {
+                        too_big = true;
+                        break;
                     }
                 }
+                out = if too_big {
+                    std::result::Result::Err("That file is too large to be a preset.".to_string())
+                } else {
+                    std::result::Result::Ok(FetchOutcome::Body(String::from_utf8_lossy(&body).into_owned()))
+                };
+            } else {
+                out = std::result::Result::Err(format!("The server answered HTTP {status}. Check the link and try again."));
             }
-            let _ = WinHttpCloseHandle(request);
         }
-        let _ = WinHttpCloseHandle(connect);
-        let _ = WinHttpCloseHandle(session);
-        out
+        let _ = WinHttpCloseHandle(request);
     }
+    let _ = WinHttpCloseHandle(connect);
+    let _ = WinHttpCloseHandle(session);
+    out
+}
+
+/// Read a response header as a String (WinHTTP returns UTF-16).
+unsafe fn query_header_string(request: *mut c_void, info_level: u32) -> Option<String> {
+    let mut len: u32 = 0;
+    let _ = WinHttpQueryHeaders(
+        request,
+        info_level,
+        PCWSTR::null(),
+        None,
+        &mut len,
+        std::ptr::null_mut(),
+    );
+    if len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; (len as usize).div_ceil(2)];
+    let mut len2 = len;
+    WinHttpQueryHeaders(
+        request,
+        info_level,
+        PCWSTR::null(),
+        Some(buf.as_mut_ptr() as *mut c_void),
+        &mut len2,
+        std::ptr::null_mut(),
+    ).ok()?;
+    let units = (len2 as usize) / 2;
+    let slice = &buf[..units.min(buf.len())];
+    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    Some(String::from_utf16_lossy(&slice[..end]))
+}
+
+/// Resolve a redirect Location against the URL that produced it.
+/// Handles absolute, scheme-relative, root-relative, query-only and
+/// plain relative locations.
+fn resolve_location(current: &str, location: &str) -> Option<String> {
+    let location = location.trim();
+    if location.starts_with("https://") || location.starts_with("http://") {
+        return Some(location.to_string());
+    }
+    let (secure, host, port, path) = parse_url(current)?;
+    let scheme = if secure { "https" } else { "http" };
+    let default_port = if secure { 443 } else { 80 };
+    let authority = if port == default_port {
+        host.clone()
+    } else {
+        format!("{host}:{port}")
+    };
+    if let Some(rest) = location.strip_prefix("//") {
+        return Some(format!("{scheme}://{rest}"));
+    }
+    if location.starts_with('/') {
+        return Some(format!("{scheme}://{authority}{location}"));
+    }
+    if location.starts_with('?') {
+        let base_path = path.split('?').next().unwrap_or("/");
+        return Some(format!("{scheme}://{authority}{base_path}{location}"));
+    }
+    // Relative to the current path's directory.
+    let base_path = path.split('?').next().unwrap_or("/");
+    let dir = match base_path.rfind('/') {
+        Some(i) => &base_path[..=i],
+        None => "/",
+    };
+    Some(format!("{scheme}://{authority}{dir}{location}"))
 }
 
 fn json_string_after(json: &str, marker: &str) -> Option<String> {
@@ -2376,9 +2510,12 @@ fn import_preset_from_url(st: &mut State) {
         message_box(st.hwnd, "Paste a preset link starting with http:// or https://");
         return;
     }
-    let Some(text) = http_fetch_text(&url, 1_048_576) else {
-        message_box(st.hwnd, "Could not download that preset. Check the link and try again.");
-        return;
+    let text = match http_fetch_text_detailed(&url, 1_048_576) {
+        std::result::Result::Ok(text) => text,
+        std::result::Result::Err(why) => {
+            message_box(st.hwnd, &format!("Could not download that preset. {why}"));
+            return;
+        }
     };
     let Some(incoming) = parse_preset(&text) else {
         message_box(st.hwnd, "That link is not a valid Rustream preset.");
