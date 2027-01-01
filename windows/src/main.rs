@@ -413,13 +413,15 @@ struct Settings {
     topmost: bool,
     mini: bool,
     notifications: bool,
+    update_last_check: u64,
+    update_notified: String,
     x: Option<i32>,
     y: Option<i32>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { station: 0, volume: 0.8, topmost: true, mini: false, notifications: true, x: None, y: None }
+        Self { station: 0, volume: 0.8, topmost: true, mini: false, notifications: true, update_last_check: 0, update_notified: String::new(), x: None, y: None }
     }
 }
 
@@ -443,6 +445,8 @@ fn load_settings(stations: &[Station]) -> Settings {
                 ("topmost", v) => s.topmost = v == "1",
                 ("mini", v) => s.mini = v == "1",
                 ("notifications", v) => s.notifications = v == "1",
+                ("update_last_check", v) => s.update_last_check = v.parse().unwrap_or(0),
+                ("update_notified", v) => s.update_notified = v.to_string(),
                 ("x", v) => s.x = v.parse().ok(),
                 ("y", v) => s.y = v.parse().ok(),
                 _ => {}
@@ -459,12 +463,14 @@ fn save_settings(st: &State) {
         let _ = std::fs::create_dir_all(dir);
     }
     let body = format!(
-        "station={}\nvolume={:.2}\ntopmost={}\nmini={}\nnotifications={}\nx={}\ny={}\n",
+        "station={}\nvolume={:.2}\ntopmost={}\nmini={}\nnotifications={}\nupdate_last_check={}\nupdate_notified={}\nx={}\ny={}\n",
         st.stations.get(s.station).map(|x| x.id.as_str()).unwrap_or(""),
         s.volume,
         s.topmost as u8,
         s.mini as u8,
         s.notifications as u8,
+        s.update_last_check,
+        s.update_notified,
         s.x.unwrap_or(0),
         s.y.unwrap_or(0),
     );
@@ -479,6 +485,11 @@ const WM_NCLBUTTONDBLCLK: u32 = 0x00A3;
 const WM_ENGINE: u32 = WM_APP + 1;
 const WM_METADATA: u32 = WM_APP + 2;
 const WM_TRAY: u32 = WM_APP + 3;
+const WM_UPDATE: u32 = WM_APP + 4;
+const VERSION: &str = "1.2.0";
+const ABOUT_URL: &str = "https://oktosoma.github.io/rustream/";
+const RELEASES_URL: &str = "https://github.com/oktosoma/rustream/releases/latest";
+const RELEASES_API_URL: &str = "https://api.github.com/repos/oktosoma/rustream/releases/latest";
 const TIMER_ANIM: usize = 1;
 const TIMER_RETRY: usize = 2;
 
@@ -1125,7 +1136,7 @@ fn engine_load(st: &State) {
 
 fn http_get(host: &str, path: &str) -> Option<String> {
     unsafe {
-        let agent = wide("Rustream/1.1");
+        let agent = wide(&format!("Rustream/{VERSION}"));
         let session = WinHttpOpen(PCWSTR(agent.as_ptr()), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   PCWSTR::null(), PCWSTR::null(), 0);
         if session.is_null() { return None; }
@@ -1217,7 +1228,7 @@ fn parse_url(url: &str) -> Option<(bool, String, u16, String)> {
 fn icy_title(url: &str) -> Option<(String, String)> {
     let (secure, host, port, path) = parse_url(url)?;
     unsafe {
-        let agent = wide("Rustream/1.1");
+        let agent = wide(&format!("Rustream/{VERSION}"));
         let session = WinHttpOpen(PCWSTR(agent.as_ptr()), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   PCWSTR::null(), PCWSTR::null(), 0);
         if session.is_null() { return None; }
@@ -1286,7 +1297,7 @@ fn http_get_url(url: &str) -> Option<String> {
 fn http_fetch_text(url: &str, limit: usize) -> Option<String> {
     let (secure, host, port, path) = parse_url(url)?;
     unsafe {
-        let agent = wide("Rustream/1.1");
+        let agent = wide(&format!("Rustream/{VERSION}"));
         let session = WinHttpOpen(PCWSTR(agent.as_ptr()), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   PCWSTR::null(), PCWSTR::null(), 0);
         if session.is_null() { return None; }
@@ -1579,6 +1590,7 @@ fn show_menu(st: &mut State, x: i32, y: i32) {
         add(11, "Export preset…", false);
         if st.has_station() {
             add(9, "Remove this station", false);
+            add(13, "Remove stations…", false);
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         add(2, "Always on top", st.settings.topmost);
@@ -1587,6 +1599,8 @@ fn show_menu(st: &mut State, x: i32, y: i32) {
         add(6, "Start with Windows", autostart_enabled());
         add(7, "Song notifications", st.settings.notifications);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        add(14, "Check for updates…", false);
+        add(15, "About RUstream", false);
         add(5, "Exit", false);
         let _ = SetForegroundWindow(st.hwnd);
         let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, None, st.hwnd, None);
@@ -1629,6 +1643,9 @@ fn show_menu(st: &mut State, x: i32, y: i32) {
             }
             8 => add_custom_station(st),
             9 => remove_station(st),
+            13 => remove_stations_dialog(st),
+            14 => check_for_updates(st.hwnd, true),
+            15 => open_url(ABOUT_URL),
             10 => import_preset(st),
             12 => import_preset_from_url(st),
             11 => export_preset(st),
@@ -1819,11 +1836,31 @@ fn add_custom_station(st: &mut State) {
 }
 
 fn remove_station(st: &mut State) {
-    if !st.has_station() {
+    if st.has_station() {
+        remove_stations(st, &[st.settings.station]);
+    }
+}
+
+/// Remove the given station indices, keeping playback sane: if the
+/// current station goes, switch to the nearest remaining one (or the
+/// empty state); otherwise keep playing the same station.
+fn remove_stations(st: &mut State, indices: &[usize]) {
+    if indices.is_empty() || st.stations.is_empty() {
         return;
     }
-    st.stations.remove(st.settings.station);
+    let current = st.settings.station;
+    let current_id = st.station().id.clone();
+    let current_removed = indices.contains(&current);
+    let mut kept = Vec::new();
+    for (i, station) in st.stations.drain(..).enumerate() {
+        if !indices.contains(&i) {
+            kept.push(station);
+        }
+    }
+    st.stations = kept;
     save_stations(&st.stations);
+    st.picker_search.clear();
+    st.picker_scroll = 0;
     if st.stations.is_empty() {
         st.settings.station = 0;
         st.desired_playing = false;
@@ -1837,12 +1874,284 @@ fn remove_station(st: &mut State) {
         if let std::result::Result::Ok(mut m) = st.meta_shared.lock() {
             *m = MetaTarget::None;
         }
+        close_picker(st);
         save_settings(st);
         tray_update(st, false);
+        resize_window(st);
         paint(st);
-    } else {
-        let idx = st.settings.station.min(st.stations.len() - 1);
+    } else if current_removed {
+        let idx = current.min(st.stations.len() - 1);
         set_station(st, idx);
+    } else {
+        if let Some(idx) = st.stations.iter().position(|x| x.id == current_id) {
+            st.settings.station = idx;
+        }
+        save_settings(st);
+        resize_window(st);
+        paint(st);
+    }
+}
+
+struct RemoveDialog {
+    list: HWND,
+    count: usize,
+    accepted: bool,
+    done: bool,
+    selected: Vec<usize>,
+}
+
+fn selected_indices(list: HWND, count: usize) -> Vec<usize> {
+    unsafe {
+        (0..count)
+            .filter(|&i| SendMessageW(list, LB_GETSEL, Some(WPARAM(i)), None).0 > 0)
+            .collect()
+    }
+}
+
+extern "system" fn remove_dialog_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut RemoveDialog;
+        match msg {
+            WM_COMMAND => {
+                if !ptr.is_null() {
+                    let dlg = &mut *ptr;
+                    match wparam.0 & 0xFFFF {
+                        1 => {
+                            let selected = selected_indices(dlg.list, dlg.count);
+                            if selected.is_empty() {
+                                let text = wide("Tick at least one station to remove.");
+                                let title = wide("Rustream");
+                                MessageBoxW(Some(hwnd), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()),
+                                            MB_OK | MB_ICONINFORMATION);
+                            } else if selected.len() > 1 && {
+                                let text = wide(&format!(
+                                    "Remove {} stations from your list?", selected.len()));
+                                let title = wide("Rustream");
+                                MessageBoxW(Some(hwnd), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()),
+                                            MB_YESNO | MB_ICONQUESTION) != IDYES
+                            } {
+                                // keep the dialog open
+                            } else {
+                                dlg.selected = selected;
+                                dlg.accepted = true;
+                                dlg.done = true;
+                                let _ = DestroyWindow(hwnd);
+                            }
+                        }
+                        2 => {
+                            dlg.done = true;
+                            let _ = DestroyWindow(hwnd);
+                        }
+                        3 => {
+                            // LB_SETSEL with lParam -1 selects/deselects all
+                            SendMessageW(dlg.list, LB_SETSEL, Some(WPARAM(1)), Some(LPARAM(-1)));
+                        }
+                        4 => {
+                            SendMessageW(dlg.list, LB_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                        }
+                        _ => {}
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX => {
+                let hdc = HDC(wparam.0 as *mut c_void);
+                SetTextColor(hdc, COLORREF(0x00FCF8F5));
+                SetBkColor(hdc, COLORREF(0x00221B18));
+                LRESULT(GetStockObject(BLACK_BRUSH).0 as isize)
+            }
+            WM_CLOSE => {
+                if !ptr.is_null() {
+                    (*ptr).done = true;
+                }
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// Checklist dialog for removing several stations at once.
+fn remove_stations_dialog(st: &mut State) {
+    if !st.has_station() {
+        return;
+    }
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let class_name = wide("RustreamRemoveStations");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(remove_dialog_wndproc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        let mut work = RECT::default();
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0,
+                                      Some(&mut work as *mut RECT as *mut c_void),
+                                      SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        let scale = GetDpiForWindow(st.hwnd) as f32 / 96.0;
+        let sc = |v: i32| (v as f32 * scale).round() as i32;
+        let rows = st.stations.len().clamp(3, 12) as i32;
+        let list_h = rows * 22 + 8;
+        let (dw, dh) = (sc(440), sc(16 + 20 + 8 + list_h + 14 + 30 + 20));
+        let dx = work.left + ((work.right - work.left) - dw) / 2;
+        let dy = work.top + ((work.bottom - work.top) - dh) / 2;
+
+        let title = wide("Remove stations");
+        let dialog = CreateWindowExW(
+            WS_EX_TOPMOST,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            dx, dy, dw, dh,
+            Some(st.hwnd), None, Some(hinst.into()), None,
+        );
+        let std::result::Result::Ok(dialog) = dialog else { return };
+
+        let font = GetStockObject(DEFAULT_GUI_FONT);
+        let make = |class: &str, text: &str, style: WINDOW_STYLE, x: i32, y: i32, w: i32, h: i32, id: usize| -> HWND {
+            let class_w = wide(class);
+            let text_w = wide(text);
+            let ctrl = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(class_w.as_ptr()),
+                PCWSTR(text_w.as_ptr()),
+                WS_CHILD | WS_VISIBLE | style,
+                sc(x), sc(y), sc(w), sc(h),
+                Some(dialog), Some(HMENU(id as *mut c_void)), Some(hinst.into()), None,
+            ).unwrap_or_default();
+            SendMessageW(ctrl, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+            ctrl
+        };
+        make("STATIC", "Tick the stations to remove", WINDOW_STYLE(0), 20, 16, 390, 20, 0);
+        let list = make("LISTBOX", "",
+                        WS_TABSTOP | WS_BORDER | WS_VSCROLL
+                            | WINDOW_STYLE((LBS_MULTIPLESEL | LBS_NOTIFY | LBS_HASSTRINGS) as u32),
+                        20, 44, 390, list_h, 10);
+        for station in &st.stations {
+            let name_w = wide(&station.name);
+            SendMessageW(list, LB_ADDSTRING, None, Some(LPARAM(name_w.as_ptr() as isize)));
+        }
+        let by = 44 + list_h + 14;
+        make("BUTTON", "Select all", WS_TABSTOP, 20, by, 76, 30, 3);
+        make("BUTTON", "Select none", WS_TABSTOP, 104, by, 86, 30, 4);
+        make("BUTTON", "Remove selected", WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
+             198, by, 118, 30, 1);
+        make("BUTTON", "Cancel", WS_TABSTOP, 324, by, 86, 30, 2);
+
+        let mut dlg = Box::new(RemoveDialog {
+            list,
+            count: st.stations.len(),
+            accepted: false,
+            done: false,
+            selected: Vec::new(),
+        });
+        SetWindowLongPtrW(dialog, GWLP_USERDATA, &mut *dlg as *mut RemoveDialog as isize);
+        let _ = EnableWindow(st.hwnd, false);
+        let _ = ShowWindow(dialog, SW_SHOW);
+        let _ = SetForegroundWindow(dialog);
+        let _ = SetFocus(Some(list));
+
+        let mut msg = MSG::default();
+        while !dlg.done && GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if !IsDialogMessageW(dialog, &msg).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let _ = EnableWindow(st.hwnd, true);
+        let _ = SetForegroundWindow(st.hwnd);
+
+        if dlg.accepted {
+            let selected = dlg.selected.clone();
+            remove_stations(st, &selected);
+        }
+    }
+}
+
+fn open_url(url: &str) {
+    unsafe {
+        let verb = wide("open");
+        let url_w = wide(url);
+        let _ = ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(url_w.as_ptr()),
+                              PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+// ---------------------------------------------------------------- updates
+// One quiet check a day against the GitHub releases API; a manual check
+// from the menu reports either way. No tracking, just the version tag.
+
+fn parse_semver(text: &str) -> Option<(u32, u32, u32)> {
+    let text = text.trim().trim_start_matches('v');
+    let mut parts = text.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next().unwrap_or("0").parse().ok()?;
+    let patch: u32 = parts.next().unwrap_or("0")
+        .chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()?;
+    Some((major, minor, patch))
+}
+
+fn fetch_latest_version() -> Option<String> {
+    let body = http_fetch_text(RELEASES_API_URL, 262_144)?;
+    let at = body.find("\"tag_name\"")?;
+    let rest = &body[at + 10..];
+    let start = rest.find('"')? + 1;
+    let end = rest[start..].find('"')?;
+    let tag = rest[start..start + end].trim().trim_start_matches('v').to_string();
+    parse_semver(&tag)?;
+    Some(tag)
+}
+
+/// Background check; the result is posted back as WM_UPDATE with the
+/// latest version string (empty when the check failed).
+fn check_for_updates(hwnd: HWND, manual: bool) {
+    let hwnd_isize = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        if !manual {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        let latest = fetch_latest_version().unwrap_or_default();
+        unsafe {
+            let payload = Box::into_raw(Box::new(latest));
+            let _ = PostMessageW(Some(HWND(hwnd_isize as *mut c_void)), WM_UPDATE,
+                                 WPARAM(manual as usize), LPARAM(payload as isize));
+        }
+    });
+}
+
+fn handle_update_result(st: &mut State, manual: bool, latest: &str) {
+    let newer = match (parse_semver(latest), parse_semver(VERSION)) {
+        (Some(l), Some(c)) => l > c,
+        _ => false,
+    };
+    if newer {
+        if !manual && st.settings.update_notified == latest {
+            return; // already told them about this release
+        }
+        st.settings.update_notified = latest.to_string();
+        save_settings(st);
+        unsafe {
+            let text = wide(&format!(
+                "RUstream {latest} is available (you have {VERSION}).\n\nOpen the download page?"));
+            let title = wide("Rustream");
+            let answer = MessageBoxW(Some(st.hwnd), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()),
+                                     MB_YESNO | MB_ICONINFORMATION);
+            if answer == IDYES {
+                open_url(RELEASES_URL);
+            }
+        }
+    } else if manual {
+        if latest.is_empty() {
+            message_box(st.hwnd, "Could not check for updates. Check your connection and try again.");
+        } else {
+            message_box(st.hwnd, &format!("You're up to date — RUstream {VERSION} is the latest version."));
+        }
     }
 }
 
@@ -2357,6 +2666,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 paint(st);
                 LRESULT(0)
             }
+            WM_UPDATE => {
+                if lparam.0 != 0 {
+                    let latest = Box::from_raw(lparam.0 as *mut String);
+                    handle_update_result(st, wparam.0 != 0, &latest);
+                }
+                LRESULT(0)
+            }
             WM_METADATA => {
                 if lparam.0 != 0 {
                     let meta = Box::from_raw(lparam.0 as *mut Metadata);
@@ -2784,6 +3100,16 @@ fn main() {
 
         let _ = ShowWindow(hwnd, SW_SHOW);
         paint(&state);
+
+        // quiet update check, at most once a day
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs()).unwrap_or(0);
+        if now.saturating_sub(state.settings.update_last_check) >= 86_400 {
+            state.settings.update_last_check = now;
+            save_settings(&state);
+            check_for_updates(hwnd, false);
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

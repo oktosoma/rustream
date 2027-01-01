@@ -36,6 +36,11 @@ extension Color {
     }
 }
 
+let appVersion = "1.2.0"
+let aboutURL = URL(string: "https://oktosoma.github.io/rustream/")!
+let releasesURL = URL(string: "https://github.com/oktosoma/rustream/releases/latest")!
+let releasesAPIURL = URL(string: "https://api.github.com/repos/oktosoma/rustream/releases/latest")!
+
 let customAccents: [UInt32] = [0x38BDF8, 0xF472B6, 0xA3E635, 0xFBBF24, 0x818CF8, 0x34D399]
 
 /// Shown when the user has not added any station yet.
@@ -271,8 +276,22 @@ final class PlayerState: ObservableObject {
 
     func removeCurrentStation() {
         guard hasStation else { return }
-        stations.remove(at: stationIndex)
+        removeStations(at: [stationIndex])
+    }
+
+    /// Removes several stations at once, keeping playback sane: if the
+    /// current station goes, switch to the nearest remaining one (or
+    /// the empty state); otherwise keep playing the same station.
+    func removeStations(at indices: Set<Int>) {
+        guard !indices.isEmpty, hasStation else { return }
+        let current = stationIndex
+        let currentURL = station.urlString
+        let currentRemoved = indices.contains(current)
+        stations = stations.enumerated()
+            .filter { !indices.contains($0.offset) }
+            .map { $0.element }
         saveStations()
+        pickerSearch = ""
         if stations.isEmpty {
             stationIndex = 0
             desiredPlaying = false
@@ -285,8 +304,13 @@ final class PlayerState: ObservableObject {
             pickerOpen = false
             onLayoutChange?()
             updateNowPlayingInfo()
+        } else if currentRemoved {
+            setStation(min(current, stations.count - 1))
         } else {
-            setStation(min(stationIndex, stations.count - 1))
+            if let index = stations.firstIndex(where: { $0.urlString == currentURL }) {
+                stationIndex = index
+            }
+            onLayoutChange?()
         }
     }
 
@@ -332,7 +356,7 @@ final class PlayerState: ObservableObject {
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
-        request.setValue("Rustream/1.1", forHTTPHeaderField: "User-Agent")
+        request.setValue("Rustream/\(appVersion)", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -440,7 +464,7 @@ final class PlayerState: ObservableObject {
 
     private func makeRequest(_ url: URL) -> URLRequest {
         var request = URLRequest(url: url)
-        request.setValue("Rustream/1.0 macOS", forHTTPHeaderField: "User-Agent")
+        request.setValue("Rustream/\(appVersion) macOS", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 8
         return request
     }
@@ -597,7 +621,7 @@ final class ICYTitleFetcher: NSObject, URLSessionDataDelegate {
         self.completion = completion
         var request = URLRequest(url: url)
         request.setValue("1", forHTTPHeaderField: "Icy-MetaData")
-        request.setValue("Rustream/1.0 macOS", forHTTPHeaderField: "User-Agent")
+        request.setValue("Rustream/\(appVersion) macOS", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 10
         let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
         self.session = session
@@ -983,6 +1007,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         setupToastPanel()
         setupStatusItem()
         state.start()
+        scheduleUpdateCheck()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -1150,6 +1175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         add("Export Preset…", #selector(menuExportPreset))
         if state.hasStation {
             add("Remove This Station", #selector(menuRemoveStation))
+            add("Remove Stations…", #selector(menuRemoveStations))
         }
         menu.addItem(.separator())
         add(panel.isVisible ? "Hide Widget" : "Show Widget", #selector(menuTogglePanel))
@@ -1158,6 +1184,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         add("Song Notifications", #selector(menuToggleNotifications), checked: state.notifications)
         add("Start with macOS", #selector(menuToggleAutostart), checked: state.autostartEnabled)
         menu.addItem(.separator())
+        add("Check for Updates…", #selector(menuCheckForUpdates))
+        add("About RUstream", #selector(menuAbout))
         add("Quit Rustream", #selector(menuQuit))
     }
 
@@ -1270,6 +1298,155 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         alert.runModal()
     }
 
+    @objc private func menuAbout() {
+        NSWorkspace.shared.open(aboutURL)
+    }
+
+    @objc private func menuRemoveStations() { showRemoveStationsDialog() }
+
+    /// Checklist dialog for removing several stations at once.
+    private func showRemoveStationsDialog() {
+        guard state.hasStation else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Remove stations"
+        alert.informativeText = "Tick the stations to remove."
+        alert.addButton(withTitle: "Remove Selected")
+        alert.addButton(withTitle: "Cancel")
+
+        let rowHeight: CGFloat = 22
+        let visibleRows = min(max(state.stations.count, 3), 12)
+        let listHeight = CGFloat(visibleRows) * rowHeight
+        let width: CGFloat = 320
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: width, height: listHeight + 36))
+
+        let document = NSView(frame: NSRect(
+            x: 0, y: 0, width: width - 16,
+            height: CGFloat(state.stations.count) * rowHeight))
+        var checkboxes: [NSButton] = []
+        for (index, station) in state.stations.enumerated() {
+            let y = document.frame.height - CGFloat(index + 1) * rowHeight
+            let box = NSButton(checkboxWithTitle: station.name, target: nil, action: nil)
+            box.frame = NSRect(x: 4, y: y, width: width - 24, height: rowHeight)
+            document.addSubview(box)
+            checkboxes.append(box)
+        }
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 36, width: width, height: listHeight))
+        scroll.hasVerticalScroller = true
+        scroll.documentView = document
+        accessory.addSubview(scroll)
+
+        // Select all / none flip every checkbox; the closures ride on
+        // the buttons via a small target holder below.
+        let holder = CheckboxGroup(checkboxes: checkboxes)
+        let allButton = NSButton(title: "Select All", target: holder,
+                                 action: #selector(CheckboxGroup.selectAll))
+        allButton.frame = NSRect(x: 0, y: 0, width: 100, height: 28)
+        allButton.bezelStyle = .rounded
+        let noneButton = NSButton(title: "Select None", target: holder,
+                                  action: #selector(CheckboxGroup.selectNone))
+        noneButton.frame = NSRect(x: 108, y: 0, width: 100, height: 28)
+        noneButton.bezelStyle = .rounded
+        accessory.addSubview(allButton)
+        accessory.addSubview(noneButton)
+        alert.accessoryView = accessory
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let selected = Set(checkboxes.enumerated()
+            .filter { $0.element.state == .on }
+            .map { $0.offset })
+        guard !selected.isEmpty else {
+            showMessage("Tick at least one station to remove.")
+            return
+        }
+        if selected.count > 1 {
+            let confirm = NSAlert()
+            confirm.messageText = "Remove \(selected.count) stations?"
+            confirm.informativeText = "They will be removed from your list."
+            confirm.addButton(withTitle: "Remove")
+            confirm.addButton(withTitle: "Cancel")
+            guard confirm.runModal() == .alertFirstButtonReturn else { return }
+        }
+        state.removeStations(at: selected)
+        panel.orderFrontRegardless()
+    }
+
+    // MARK: Update check
+    // One quiet check a day against the GitHub releases API; a manual
+    // check from the menu reports either way. No tracking.
+
+    private func scheduleUpdateCheck() {
+        let defaults = UserDefaults.standard
+        let last = defaults.double(forKey: "updateLastCheck")
+        let now = Date().timeIntervalSince1970
+        guard now - last >= 86_400 else { return }
+        defaults.set(now, forKey: "updateLastCheck")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            self?.checkForUpdates(manual: false)
+        }
+    }
+
+    @objc private func menuCheckForUpdates() { checkForUpdates(manual: true) }
+
+    private func checkForUpdates(manual: Bool) {
+        var request = URLRequest(url: releasesAPIURL)
+        request.timeoutInterval = 15
+        request.setValue("Rustream/\(appVersion)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                var latest: String?
+                if status == 200, let data,
+                   let object = try? JSONSerialization.jsonObject(with: data),
+                   let dict = object as? [String: Any],
+                   let tag = dict["tag_name"] as? String {
+                    latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                }
+                self.handleUpdateResult(manual: manual, latest: latest)
+            }
+        }.resume()
+    }
+
+    private func handleUpdateResult(manual: Bool, latest: String?) {
+        let defaults = UserDefaults.standard
+        if let latest, isNewerVersion(latest, than: appVersion) {
+            if !manual, defaults.string(forKey: "updateNotifiedVersion") == latest {
+                return // already told them about this release
+            }
+            defaults.set(latest, forKey: "updateNotifiedVersion")
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "RUstream \(latest) is available"
+            alert.informativeText = "You have \(appVersion). Open the download page?"
+            alert.addButton(withTitle: "Open Download Page")
+            alert.addButton(withTitle: "Later")
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.open(releasesURL)
+            }
+        } else if manual {
+            if latest == nil {
+                showMessage("Could not check for updates. Check your connection and try again.")
+            } else {
+                showMessage("You're up to date — RUstream \(appVersion) is the latest version.")
+            }
+        }
+    }
+
+    private func isNewerVersion(_ candidate: String, than current: String) -> Bool {
+        func parts(_ text: String) -> [Int] {
+            text.split(separator: ".").map { Int($0.prefix(while: { $0.isNumber })) ?? 0 }
+        }
+        let a = parts(candidate)
+        let b = parts(current)
+        for i in 0..<max(a.count, b.count) {
+            let x = i < a.count ? a[i] : 0
+            let y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+
     @objc private func menuTogglePanel() {
         if panel.isVisible {
             panel.orderOut(nil)
@@ -1282,6 +1459,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func menuToggleNotifications() { state.setNotifications(!state.notifications) }
     @objc private func menuToggleAutostart() { state.setAutostart(!state.autostartEnabled) }
     @objc private func menuQuit() { NSApp.terminate(nil) }
+}
+
+/// Target holder for the remove-stations Select All / None buttons.
+final class CheckboxGroup: NSObject {
+    private let checkboxes: [NSButton]
+    init(checkboxes: [NSButton]) { self.checkboxes = checkboxes }
+    @objc func selectAll() { checkboxes.forEach { $0.state = .on } }
+    @objc func selectNone() { checkboxes.forEach { $0.state = .off } }
 }
 
 // MARK: - Entry point

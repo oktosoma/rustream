@@ -31,6 +31,12 @@ just a small native player on each platform.
 - **System integration**: tray icon and `Ctrl+Alt+P` play/pause on Windows;
   menu bar item, media keys and Now Playing info on macOS.
 - **Start at login** toggle on both platforms.
+- **Easy housekeeping**: remove one station, or tick several in
+  **Remove stations…** and clear them in one go.
+- **Update check**: once a day RUstream quietly asks GitHub whether a
+  newer release exists and tells you once per release (or check anytime
+  from the menu). No tracking — just the version tag. The menu's
+  **About RUstream** opens the project page.
 
 ## Download
 
@@ -67,6 +73,7 @@ With more than a dozen stations the picker grows a search box and the
 chip grid scrolls, so even a preset with hundreds of stations stays
 usable. With a handful of favourites, none of that gets in your way.
 - **Remove this station** — removes the station that is currently selected.
+- **Remove stations…** — tick several stations and remove them all at once.
 
 ## Preset format
 
