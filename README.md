@@ -14,6 +14,10 @@ just a small native player on each platform.
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
+**[⬇ Download for Windows](https://github.com/oktosoma/rustream/releases/latest/download/Rustream.exe)** ·
+**[⬇ Download for macOS](https://github.com/oktosoma/rustream/releases/latest/download/Rustream-macOS.zip)** ·
+[All releases](https://github.com/oktosoma/rustream/releases)
+
 ## Features
 
 - **Floating dark card** (480×76, mini mode 300×56) with a per-station
