@@ -413,6 +413,7 @@ struct Settings {
     topmost: bool,
     mini: bool,
     notifications: bool,
+    update_notify: bool,
     update_last_check: u64,
     update_notified: String,
     x: Option<i32>,
@@ -421,7 +422,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { station: 0, volume: 0.8, topmost: true, mini: false, notifications: true, update_last_check: 0, update_notified: String::new(), x: None, y: None }
+        Self { station: 0, volume: 0.8, topmost: true, mini: false, notifications: true, update_notify: false, update_last_check: 0, update_notified: String::new(), x: None, y: None }
     }
 }
 
@@ -445,6 +446,7 @@ fn load_settings(stations: &[Station]) -> Settings {
                 ("topmost", v) => s.topmost = v == "1",
                 ("mini", v) => s.mini = v == "1",
                 ("notifications", v) => s.notifications = v == "1",
+                ("update_notify", v) => s.update_notify = v == "1",
                 ("update_last_check", v) => s.update_last_check = v.parse().unwrap_or(0),
                 ("update_notified", v) => s.update_notified = v.to_string(),
                 ("x", v) => s.x = v.parse().ok(),
@@ -463,12 +465,13 @@ fn save_settings(st: &State) {
         let _ = std::fs::create_dir_all(dir);
     }
     let body = format!(
-        "station={}\nvolume={:.2}\ntopmost={}\nmini={}\nnotifications={}\nupdate_last_check={}\nupdate_notified={}\nx={}\ny={}\n",
+        "station={}\nvolume={:.2}\ntopmost={}\nmini={}\nnotifications={}\nupdate_notify={}\nupdate_last_check={}\nupdate_notified={}\nx={}\ny={}\n",
         st.stations.get(s.station).map(|x| x.id.as_str()).unwrap_or(""),
         s.volume,
         s.topmost as u8,
         s.mini as u8,
         s.notifications as u8,
+        s.update_notify as u8,
         s.update_last_check,
         s.update_notified,
         s.x.unwrap_or(0),
@@ -1599,6 +1602,7 @@ fn show_menu(st: &mut State, x: i32, y: i32) {
         add(6, "Start with Windows", autostart_enabled());
         add(7, "Song notifications", st.settings.notifications);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        add(16, "Notify me about new versions", st.settings.update_notify);
         add(14, "Check for updates…", false);
         add(15, "About RUstream", false);
         add(5, "Exit", false);
@@ -1644,6 +1648,10 @@ fn show_menu(st: &mut State, x: i32, y: i32) {
             8 => add_custom_station(st),
             9 => remove_station(st),
             13 => remove_stations_dialog(st),
+            16 => {
+                st.settings.update_notify = !st.settings.update_notify;
+                save_settings(st);
+            }
             14 => check_for_updates(st.hwnd, true),
             15 => open_url(ABOUT_URL),
             10 => import_preset(st),
@@ -3101,11 +3109,12 @@ fn main() {
         let _ = ShowWindow(hwnd, SW_SHOW);
         paint(&state);
 
-        // quiet update check, at most once a day
+        // quiet update check, at most once a day, only if opted in
+        // (off by default; manual menu check always works)
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs()).unwrap_or(0);
-        if now.saturating_sub(state.settings.update_last_check) >= 86_400 {
+        if state.settings.update_notify && now.saturating_sub(state.settings.update_last_check) >= 86_400 {
             state.settings.update_last_check = now;
             save_settings(&state);
             check_for_updates(hwnd, false);

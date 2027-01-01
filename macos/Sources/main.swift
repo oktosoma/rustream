@@ -1184,6 +1184,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         add("Song Notifications", #selector(menuToggleNotifications), checked: state.notifications)
         add("Start with macOS", #selector(menuToggleAutostart), checked: state.autostartEnabled)
         menu.addItem(.separator())
+        add("Notify me about new versions", #selector(menuToggleUpdateNotify),
+            checked: UserDefaults.standard.bool(forKey: "updateNotify"))
         add("Check for Updates…", #selector(menuCheckForUpdates))
         add("About RUstream", #selector(menuAbout))
         add("Quit Rustream", #selector(menuQuit))
@@ -1372,11 +1374,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     // MARK: Update check
-    // One quiet check a day against the GitHub releases API; a manual
-    // check from the menu reports either way. No tracking.
+    // Opt-in (off by default): one quiet check a day against the GitHub
+    // releases API; a manual check from the menu always works. No tracking.
+
+    @objc private func menuToggleUpdateNotify() {
+        let defaults = UserDefaults.standard
+        defaults.set(!defaults.bool(forKey: "updateNotify"), forKey: "updateNotify")
+    }
 
     private func scheduleUpdateCheck() {
         let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: "updateNotify") else { return }
         let last = defaults.double(forKey: "updateLastCheck")
         let now = Date().timeIntervalSince1970
         guard now - last >= 86_400 else { return }

@@ -33,9 +33,10 @@ just a small native player on each platform.
 - **Start at login** toggle on both platforms.
 - **Easy housekeeping**: remove one station, or tick several in
   **Remove stations…** and clear them in one go.
-- **Update check**: once a day RUstream quietly asks GitHub whether a
-  newer release exists and tells you once per release (or check anytime
-  from the menu). No tracking — just the version tag. The menu's
+- **Update check**: off by default. Turn on **Notify me about new
+  versions** and RUstream quietly asks GitHub once a day whether a newer
+  release exists, telling you once per release — or check anytime from
+  the menu. No tracking — just the version tag. The menu's
   **About RUstream** opens the project page.
 
 ## Download
